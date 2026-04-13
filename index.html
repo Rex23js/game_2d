@@ -1,0 +1,1080 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Mini Platformer</title>
+  <style>
+    :root {
+      --bg: #0b1020;
+      --frame: #121a31;
+      --shadow: rgba(0, 0, 0, 0.45);
+      --text: #d7e3ff;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html,
+    body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background:
+        radial-gradient(circle at top, rgba(85, 131, 255, 0.24), transparent 34%),
+        linear-gradient(180deg, #07101d 0%, #13203d 100%);
+      color: var(--text);
+      font-family: "Trebuchet MS", "Segoe UI", sans-serif;
+    }
+
+    body {
+      background: #07101d;
+    }
+
+    #game-shell {
+      position: fixed;
+      inset: 0;
+      overflow: hidden;
+    }
+
+    canvas {
+      display: block;
+      position: absolute;
+      left: 0;
+      top: 0;
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
+      background: var(--bg);
+    }
+
+    .hud {
+      position: fixed;
+      left: 18px;
+      top: 16px;
+      z-index: 2;
+      padding: 10px 14px;
+      border-radius: 12px;
+      background: rgba(7, 12, 24, 0.55);
+      backdrop-filter: blur(8px);
+      box-shadow: 0 12px 24px rgba(0, 0, 0, 0.24);
+      font-size: 14px;
+      line-height: 1.45;
+      pointer-events: none;
+    }
+
+    .hud strong {
+      color: #fff1a8;
+    }
+  </style>
+</head>
+<body>
+  <div id="game-shell">
+    <canvas id="game"></canvas>
+  </div>
+  <div class="hud">
+    <div><strong>Move:</strong> A / D or Arrows</div>
+    <div><strong>Jump:</strong> W / Up / Space</div>
+    <div><strong>Goal:</strong> reach the crystal and avoid spikes</div>
+  </div>
+
+  <script>
+    // Canvas setup with a fixed internal resolution and fullscreen responsive scaling.
+    class Game {
+      constructor(canvas) {
+        this.canvas = canvas;
+        this.ctx = canvas.getContext("2d");
+        this.width = 960;
+        this.height = 540;
+        this.canvas.width = this.width;
+        this.canvas.height = this.height;
+
+        this.keys = {
+          left: false,
+          right: false,
+          jump: false
+        };
+
+        this.lastTime = 0;
+        this.worldWidth = 0;
+        this.worldHeight = 0;
+        this.state = "playing";
+        this.deathTimer = 0;
+        this.deathDuration = 0.26;
+        this.deathFlashInterval = 0.05;
+        this.spawnPoint = { x: 64, y: 500 };
+        this.assets = {};
+        const toLoad = {
+          tilemap: "Tilemap/tilemap.png",
+          backgrounds: "Tilemap/tilemap-backgrounds.png",
+          characters: "Tilemap/tilemap-characters.png"
+        };
+        let pending = Object.keys(toLoad).length;
+        for (const [key, src] of Object.entries(toLoad)) {
+          const img = new Image();
+          img._loaded = false;
+          img._failed = false;
+          const markAssetDone = () => {
+            pending -= 1;
+            if (pending === 0) {
+              this.start();
+            }
+          };
+          img.onload = () => {
+            img._loaded = true;
+            markAssetDone();
+          };
+          img.onerror = () => {
+            img._failed = true;
+            console.error("Failed to load", src);
+            markAssetDone();
+          };
+          img.src = src;
+          this.assets[key] = img;
+        }
+
+        this.tileMap = new TileMap(32, [
+          [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],
+          [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],
+          [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],
+          [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1],
+          [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,1,0],
+          [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,2,0,0,0,0],
+          [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,1,0,0,0,0],
+          [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,2,0,0,0,0,0,0,0],
+          [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,1,0,0,0,0,0,0,0],
+          [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],
+          [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,1,0,0,0,0,0,0,2,0,0,0],
+          [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],
+          [0,0,0,0,0,0,0,0,0,0,0,1,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],
+          [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],
+          [0,0,0,0,0,0,0,1,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],
+          [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],
+          [0,0,2,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],
+          [1,1,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],
+          [1,1,1,1,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],
+          [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]
+        ], this.assets);
+
+        this.background = new Background(this.width, this.height, this.tileMap.getWidth(), this.tileMap.getHeight(), this.assets);
+        this.player = new Player(this.spawnPoint.x, this.spawnPoint.y, this.tileMap, this.assets);
+        this.camera = new Camera(this.width, this.height, this.tileMap.getWidth(), this.tileMap.getHeight());
+        this.goal = new Goal(904, 56);
+        this.hazards = this.buildSpikeHazards();
+        this.arrowTraps = this.buildArrowTraps();
+
+        this.worldWidth = this.tileMap.getWidth();
+        this.worldHeight = this.tileMap.getHeight();
+
+        this.bindEvents();
+        this.resize();
+      }
+
+      bindEvents() {
+        window.addEventListener("keydown", (event) => {
+          const key = event.key.toLowerCase();
+          if (this.state === "won" && key === " ") {
+            this.restartLevel();
+            event.preventDefault();
+            return;
+          }
+          if (key === "arrowleft" || key === "a") this.keys.left = true;
+          if (key === "arrowright" || key === "d") this.keys.right = true;
+          if (key === "arrowup" || key === "w" || key === " ") {
+            this.keys.jump = true;
+            event.preventDefault();
+          }
+        });
+
+        window.addEventListener("keyup", (event) => {
+          const key = event.key.toLowerCase();
+          if (key === "arrowleft" || key === "a") this.keys.left = false;
+          if (key === "arrowright" || key === "d") this.keys.right = false;
+          if (key === "arrowup" || key === "w" || key === " ") {
+            this.keys.jump = false;
+            event.preventDefault();
+          }
+        });
+
+        window.addEventListener("resize", () => this.resize());
+      }
+
+      resize() {
+        const scale = Math.min(window.innerWidth / this.width, window.innerHeight / this.height);
+        const displayWidth = Math.floor(this.width * scale);
+        const displayHeight = Math.floor(this.height * scale);
+        this.canvas.style.width = displayWidth + "px";
+        this.canvas.style.height = displayHeight + "px";
+        this.canvas.style.left = Math.floor((window.innerWidth - displayWidth) * 0.5) + "px";
+        this.canvas.style.top = Math.floor((window.innerHeight - displayHeight) * 0.5) + "px";
+      }
+
+      start() {
+        requestAnimationFrame((time) => this.loop(time));
+      }
+
+      loop(time) {
+        const delta = Math.min((time - this.lastTime) / 1000 || 0, 0.033);
+        this.lastTime = time;
+
+        this.update(delta);
+        this.draw();
+
+        requestAnimationFrame((nextTime) => this.loop(nextTime));
+      }
+
+      update(delta) {
+        if (this.state === "won") {
+          this.camera.update(delta, this.player);
+          return;
+        }
+
+        if (this.state === "dying") {
+          this.updateDeath(delta);
+          return;
+        }
+
+        this.player.update(delta, this.keys);
+        this.goal.update(delta);
+        for (const trap of this.arrowTraps) {
+          trap.update(delta, this.tileMap, this.camera);
+        }
+        this.handleHazards();
+        this.handleGoal();
+        this.camera.update(delta, this.player);
+      }
+
+      updateDeath(delta) {
+        this.deathTimer -= delta;
+        if (this.deathTimer <= 0) {
+          this.finishDeath();
+          return;
+        }
+
+        this.camera.update(delta, this.player);
+      }
+
+      draw() {
+        this.ctx.clearRect(0, 0, this.width, this.height);
+        this.background.draw(this.ctx, this.camera);
+
+        this.ctx.save();
+        this.ctx.translate(-Math.round(this.camera.renderX), -Math.round(this.camera.renderY));
+        this.tileMap.draw(this.ctx);
+        for (const hazard of this.hazards) {
+          hazard.draw(this.ctx);
+        }
+        for (const trap of this.arrowTraps) {
+          trap.draw(this.ctx);
+        }
+        this.goal.draw(this.ctx);
+        if (!this.isPlayerFlashing()) {
+          this.player.draw(this.ctx);
+        }
+        this.ctx.restore();
+
+        this.drawOverlay();
+      }
+
+      handleHazards() {
+        if (this.player.y > this.worldHeight + 100) {
+          this.beginDeath();
+          return;
+        }
+
+        for (const hazard of this.hazards) {
+          if (hazard.intersects(this.player)) {
+            this.beginDeath();
+            return;
+          }
+        }
+
+        for (const trap of this.arrowTraps) {
+          if (trap.hitsPlayer(this.player)) {
+            this.beginDeath();
+            return;
+          }
+        }
+      }
+
+      handleGoal() {
+        if (this.goal.collected) return;
+        if (this.goal.intersects(this.player)) {
+          this.goal.collected = true;
+          this.state = "won";
+          this.player.velocityX = 0;
+          this.player.velocityY = 0;
+        }
+      }
+
+      beginDeath() {
+        if (this.state !== "playing") return;
+
+        this.state = "dying";
+        this.deathTimer = this.deathDuration;
+        this.player.velocityX = 0;
+        this.player.velocityY = 0;
+        this.camera.startShake(this.deathDuration, 9);
+      }
+
+      finishDeath() {
+        this.state = "playing";
+        this.resetPlayer();
+      }
+
+      isPlayerFlashing() {
+        if (this.state !== "dying") return false;
+        return Math.floor(this.deathTimer / this.deathFlashInterval) % 2 === 0;
+      }
+
+      resetPlayer() {
+        this.player.reset(this.spawnPoint.x, this.spawnPoint.y);
+        this.camera.x = Math.max(0, this.player.x - 140);
+        this.camera.y = Math.max(0, this.player.y - 180);
+        this.camera.renderX = this.camera.x;
+        this.camera.renderY = this.camera.y;
+        this.camera.clearShake();
+        for (const trap of this.arrowTraps) {
+          trap.clearProjectiles();
+        }
+      }
+
+      restartLevel() {
+        this.state = "playing";
+        this.goal.reset();
+        this.resetPlayer();
+        for (const trap of this.arrowTraps) {
+          trap.reset();
+        }
+      }
+
+      drawOverlay() {
+        this.ctx.save();
+        this.ctx.fillStyle = "rgba(7, 12, 24, 0.48)";
+        this.ctx.fillRect(18, 70, 332, 54);
+        this.ctx.fillStyle = "#e7f1ff";
+        this.ctx.font = "18px Trebuchet MS";
+        this.ctx.fillText("Climb to the crystal. Avoid spikes and arrows.", 32, 102);
+
+        if (this.state === "dying") {
+          this.ctx.fillStyle = "rgba(255, 98, 98, 0.14)";
+          this.ctx.fillRect(0, 0, this.width, this.height);
+        }
+
+        if (this.state === "won") {
+          this.ctx.fillStyle = "rgba(6, 15, 20, 0.72)";
+          this.ctx.fillRect(0, 0, this.width, this.height);
+          this.ctx.fillStyle = "#86f7ff";
+          this.ctx.font = "bold 38px Trebuchet MS";
+          this.ctx.fillText("Level Complete", 348, 230);
+          this.ctx.fillStyle = "#ffffff";
+          this.ctx.font = "20px Trebuchet MS";
+          this.ctx.fillText("You reached the crystal and cleared the route.", 262, 272);
+          this.ctx.fillText("Press Space to restart the level.", 322, 308);
+        }
+
+        this.ctx.restore();
+      }
+
+      buildSpikeHazards() {
+        return [
+          this.createSpikeRun(14, 8, 1),
+          this.createSpikeRun(12, 12, 1),
+          this.createSpikeRun(10, 18, 1),
+          this.createSpikeRun(8, 21, 1),
+          this.createSpikeRun(6, 24, 1)
+        ].filter(Boolean);
+      }
+
+      createSpikeRun(row, startCol, tileCount) {
+        const t = this.tileMap.tileSize;
+        for (let col = startCol; col < startCol + tileCount; col++) {
+          if (!this.tileMap.isSolidAt(col, row)) {
+            console.warn(`Skipping spike run: expected solid tile at row ${row}, col ${col}.`);
+            return null;
+          }
+        }
+        return new Hazard(startCol * t, row * t - 14, tileCount * t, 14, 5, this.assets);
+      }
+
+      buildArrowTraps() {
+        const t = this.tileMap.tileSize;
+        return [
+          new ArrowTrap(4 * t, 13 * t + 4, "right", 1.45),
+          new ArrowTrap(24 * t, 9 * t + 4, "left", 1.15),
+          new ArrowTrap(29 * t - 24, 5 * t + 4, "left", 0.95)
+        ];
+      }
+    }
+
+    // Tile map data and rendering, with simple solid tile collision queries.
+    class TileMap {
+      constructor(tileSize, data, assets) {
+        this.tileSize = tileSize;
+        this.data = data;
+        this.rows = data.length;
+        this.cols = data[0].length;
+        this.assets = assets;
+      }
+
+      getWidth() {
+        return this.cols * this.tileSize;
+      }
+
+      getHeight() {
+        return this.rows * this.tileSize;
+      }
+
+      getTile(col, row) {
+        if (row < 0 || row >= this.rows || col < 0 || col >= this.cols) {
+          return 1;
+        }
+        return this.data[row][col];
+      }
+
+      isSolidAt(col, row) {
+        return this.getTile(col, row) === 1;
+      }
+
+      rectCollides(x, y, width, height) {
+        const left = Math.floor(x / this.tileSize);
+        const right = Math.floor((x + width - 0.001) / this.tileSize);
+        const top = Math.floor(y / this.tileSize);
+        const bottom = Math.floor((y + height - 0.001) / this.tileSize);
+
+        for (let row = top; row <= bottom; row++) {
+          for (let col = left; col <= right; col++) {
+            if (this.isSolidAt(col, row)) {
+              return true;
+            }
+          }
+        }
+        return false;
+      }
+
+      draw(ctx) {
+        const hasSpriteSheet = this.assets && this.assets.tilemap && this.assets.tilemap._loaded;
+        const img = hasSpriteSheet ? this.assets.tilemap : null;
+        const t = this.tileSize;
+
+        for (let row = 0; row < this.rows; row++) {
+          for (let col = 0; col < this.cols; col++) {
+            const tile = this.data[row][col];
+            if (tile === 0) continue;
+
+            const x = col * t;
+            const y = row * t;
+
+            if (tile === 1) {
+              const hasTop = this.isSolidAt(col, row - 1);
+              const hasBottom = this.isSolidAt(col, row + 1);
+              const hasLeft = this.isSolidAt(col - 1, row);
+              const hasRight = this.isSolidAt(col + 1, row);
+              let srcCol = hasTop ? 1 : 0;
+              let srcRow = 0;
+
+              if (!hasBottom && !hasTop) {
+                if (!hasLeft) {
+                  srcCol = 6;
+                } else if (!hasRight) {
+                  srcCol = 8;
+                } else {
+                  srcCol = 7;
+                }
+              }
+
+              if (hasSpriteSheet) {
+                ctx.drawImage(img, srcCol * 19, srcRow * 19, 18, 18, x, y, t, t);
+              } else {
+                ctx.fillStyle = "#374d7a";
+                ctx.fillRect(x, y, t, t);
+                ctx.fillStyle = "#4f699e";
+                ctx.fillRect(x, y, t, 8);
+                ctx.fillStyle = "#26375b";
+                ctx.fillRect(x + 4, y + 15, t - 8, t - 7);
+              }
+            }
+            if (tile === 2) {
+              if (hasSpriteSheet) {
+                ctx.drawImage(img, 0, 3 * 19, 18, 18, x, y, t, t);
+              } else {
+                ctx.fillStyle = "#88c070";
+                ctx.fillRect(x + 12, y + 6, 8, t - 6);
+                ctx.beginPath();
+                ctx.arc(x + 16, y + 8, 11, 0, Math.PI * 2);
+                ctx.fillStyle = "#a8e37f";
+                ctx.fill();
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Camera follows the player smoothly and stays clamped to the level bounds.
+    class Camera {
+      constructor(width, height, worldWidth, worldHeight) {
+        this.width = width;
+        this.height = height;
+        this.worldWidth = worldWidth;
+        this.worldHeight = worldHeight;
+        this.x = 0;
+        this.y = 0;
+        this.renderX = 0;
+        this.renderY = 0;
+        this.lerp = 4.5;
+        this.shakeTime = 0;
+        this.shakeDuration = 0;
+        this.shakeIntensity = 0;
+        this.shakeX = 0;
+        this.shakeY = 0;
+      }
+
+      update(delta, target) {
+        const targetX = target.x + target.width * 0.5 - this.width * 0.5;
+        const targetY = target.y + target.height * 0.5 - this.height * 0.5;
+        this.x += (targetX - this.x) * Math.min(1, this.lerp * delta);
+        this.y += (targetY - this.y) * Math.min(1, this.lerp * delta);
+
+        this.x = Math.max(0, Math.min(this.x, this.worldWidth - this.width));
+        this.y = Math.max(0, Math.min(this.y, this.worldHeight - this.height));
+        this.updateShake(delta);
+        this.renderX = this.x + this.shakeX;
+        this.renderY = this.y + this.shakeY;
+      }
+
+      startShake(duration, intensity) {
+        this.shakeTime = duration;
+        this.shakeDuration = duration;
+        this.shakeIntensity = intensity;
+      }
+
+      clearShake() {
+        this.shakeTime = 0;
+        this.shakeDuration = 0;
+        this.shakeIntensity = 0;
+        this.shakeX = 0;
+        this.shakeY = 0;
+      }
+
+      updateShake(delta) {
+        if (this.shakeTime <= 0) {
+          this.shakeX = 0;
+          this.shakeY = 0;
+          return;
+        }
+
+        this.shakeTime = Math.max(0, this.shakeTime - delta);
+        const strength = this.shakeIntensity * (this.shakeTime / Math.max(this.shakeDuration, 0.001));
+        this.shakeX = (Math.random() * 2 - 1) * strength;
+        this.shakeY = (Math.random() * 2 - 1) * strength * 0.65;
+      }
+    }
+
+    // Background parallax layers are drawn procedurally using the camera position.
+    class Background {
+      constructor(viewWidth, viewHeight, worldWidth, worldHeight, assets) {
+        this.viewWidth = viewWidth;
+        this.viewHeight = viewHeight;
+        this.worldWidth = worldWidth;
+        this.worldHeight = worldHeight;
+        this.assets = assets;
+      }
+
+      draw(ctx, camera) {
+        const viewCamera = {
+          x: camera.renderX,
+          y: camera.renderY
+        };
+        const sky = ctx.createLinearGradient(0, 0, 0, this.viewHeight);
+        sky.addColorStop(0, "#14213d");
+        sky.addColorStop(0.55, "#254979");
+        sky.addColorStop(1, "#5d8fc8");
+        ctx.fillStyle = sky;
+        ctx.fillRect(0, 0, this.viewWidth, this.viewHeight);
+
+        if (!this.assets || !this.assets.backgrounds || !this.assets.backgrounds._loaded) return;
+        const img = this.assets.backgrounds;
+        const t = 64;
+        this.drawBgLayer(ctx, viewCamera, img, 0.2, t, 0, 0);
+        this.drawBgLayer(ctx, viewCamera, img, 0.5, t, 1, 0);
+      }
+
+      drawBgLayer(ctx, camera, img, factor, tileSize, srcCol, srcRow) {
+        const offset = -(camera.x * factor) % tileSize;
+        const startX = Math.floor(offset / tileSize) * tileSize + offset;
+        const y = this.viewHeight - tileSize * (factor < 0.3 ? 3 : 2);
+        for (let x = startX - tileSize; x < this.viewWidth + tileSize; x += tileSize) {
+          ctx.drawImage(
+            img,
+            srcCol * 19,
+            srcRow * 19,
+            18,
+            18,
+            Math.round(x),
+            Math.round(y),
+            tileSize,
+            tileSize
+          );
+        }
+      }
+    }
+
+    // Goal and hazards are standalone world entities so progression is not tied to solid tiles.
+    class Goal {
+      constructor(x, y) {
+        this.x = x;
+        this.baseY = y;
+        this.y = y;
+        this.width = 24;
+        this.height = 32;
+        this.timer = 0;
+        this.collected = false;
+      }
+
+      update(delta) {
+        if (this.collected) return;
+        this.timer += delta;
+        this.y = this.baseY + Math.sin(this.timer * 3.4) * 8;
+      }
+
+      intersects(player) {
+        return !(
+          player.x + player.width < this.x ||
+          player.x > this.x + this.width ||
+          player.y + player.height < this.y ||
+          player.y > this.y + this.height
+        );
+      }
+
+      draw(ctx) {
+        if (this.collected) return;
+
+        ctx.save();
+        ctx.translate(this.x, this.y);
+        ctx.fillStyle = "rgba(93, 246, 255, 0.22)";
+        ctx.beginPath();
+        ctx.arc(12, 16, 22, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = "#7df6ff";
+        ctx.beginPath();
+        ctx.moveTo(12, 0);
+        ctx.lineTo(24, 14);
+        ctx.lineTo(12, 32);
+        ctx.lineTo(0, 14);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.fillStyle = "#d9ffff";
+        ctx.beginPath();
+        ctx.moveTo(12, 5);
+        ctx.lineTo(18, 14);
+        ctx.lineTo(12, 24);
+        ctx.lineTo(6, 14);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+
+      reset() {
+        this.collected = false;
+        this.timer = 0;
+        this.y = this.baseY;
+      }
+    }
+
+    class Hazard {
+      constructor(x, y, width, height, safeTop = 0, assets = null) {
+        this.x = x;
+        this.y = y;
+        this.width = width;
+        this.height = height;
+        this.safeTop = safeTop;
+        this.assets = assets;
+      }
+
+      intersects(player) {
+        const hitboxY = this.y + this.safeTop;
+        const hitboxHeight = Math.max(0, this.height - this.safeTop);
+        return !(
+          player.x + player.width < this.x ||
+          player.x > this.x + this.width ||
+          player.y + player.height < hitboxY ||
+          player.y > hitboxY + hitboxHeight
+        );
+      }
+
+      draw(ctx) {
+        const hasSpriteSheet = this.assets && this.assets.tilemap && this.assets.tilemap._loaded;
+        const img = hasSpriteSheet ? this.assets.tilemap : null;
+        const slots = Math.max(1, Math.round(this.width / 32));
+        const slotW = this.width / slots;
+
+        for (let i = 0; i < slots; i++) {
+          if (hasSpriteSheet) {
+            ctx.drawImage(
+              img,
+              0,
+              8 * 19,
+              18,
+              18,
+              this.x + i * slotW,
+              this.y,
+              slotW,
+              this.height + 4
+            );
+          } else {
+            const px = this.x + i * slotW;
+            ctx.fillStyle = "#742637";
+            ctx.fillRect(px, this.y + this.height - 5, slotW, 5);
+            ctx.fillStyle = "#ff5f6d";
+            ctx.beginPath();
+            ctx.moveTo(px, this.y + this.height);
+            ctx.lineTo(px + slotW * 0.5, this.y);
+            ctx.lineTo(px + slotW, this.y + this.height);
+            ctx.closePath();
+            ctx.fill();
+          }
+        }
+      }
+    }
+
+    class ArrowTrap {
+      constructor(x, y, direction, interval) {
+        this.x = x;
+        this.y = y;
+        this.direction = direction;
+        this.interval = interval;
+        this.timer = interval * 0.4;
+        this.projectiles = [];
+        this.width = 24;
+        this.height = 24;
+      }
+
+      update(delta, tileMap, camera) {
+        this.timer += delta;
+        if (this.timer >= this.interval && this.isActive(camera)) {
+          this.timer = 0;
+          this.spawnProjectile();
+        }
+
+        for (const projectile of this.projectiles) {
+          projectile.update(delta, tileMap);
+        }
+        this.projectiles = this.projectiles.filter((projectile) => projectile.active);
+      }
+
+      isActive(camera) {
+        const margin = 96;
+        return !(
+          this.x + this.width < camera.x - margin ||
+          this.x > camera.x + camera.width + margin ||
+          this.y + this.height < camera.y - margin ||
+          this.y > camera.y + camera.height + margin
+        );
+      }
+
+      spawnProjectile() {
+        const velocity = this.direction === "right" ? 300 : -300;
+        const offset = this.direction === "right" ? this.width + 4 : -22;
+        this.projectiles.push(new ArrowProjectile(this.x + offset, this.y + 9, velocity));
+      }
+
+      hitsPlayer(player) {
+        return this.projectiles.some((projectile) => projectile.intersects(player));
+      }
+
+      clearProjectiles() {
+        this.projectiles = [];
+      }
+
+      reset() {
+        this.timer = this.interval * 0.4;
+        this.clearProjectiles();
+      }
+
+      draw(ctx) {
+        ctx.save();
+        ctx.translate(this.x, this.y);
+        ctx.fillStyle = "#5f4b3e";
+        ctx.fillRect(0, 0, this.width, this.height);
+        ctx.fillStyle = "#8f705a";
+        ctx.fillRect(3, 3, this.width - 6, this.height - 6);
+        ctx.fillStyle = "#2f2a28";
+        if (this.direction === "right") {
+          ctx.beginPath();
+          ctx.moveTo(this.width - 4, 12);
+          ctx.lineTo(8, 6);
+          ctx.lineTo(8, 18);
+          ctx.closePath();
+        } else {
+          ctx.beginPath();
+          ctx.moveTo(4, 12);
+          ctx.lineTo(this.width - 8, 6);
+          ctx.lineTo(this.width - 8, 18);
+          ctx.closePath();
+        }
+        ctx.fill();
+        ctx.restore();
+
+        for (const projectile of this.projectiles) {
+          projectile.draw(ctx);
+        }
+      }
+    }
+
+    class ArrowProjectile {
+      constructor(x, y, velocityX) {
+        this.x = x;
+        this.y = y;
+        this.velocityX = velocityX;
+        this.width = 18;
+        this.height = 6;
+        this.active = true;
+      }
+
+      update(delta, tileMap) {
+        this.x += this.velocityX * delta;
+        if (tileMap.rectCollides(this.x, this.y, this.width, this.height)) {
+          this.active = false;
+        }
+        if (this.x < -64 || this.x > tileMap.getWidth() + 64) {
+          this.active = false;
+        }
+      }
+
+      intersects(player) {
+        return this.active && !(
+          player.x + player.width < this.x ||
+          player.x > this.x + this.width ||
+          player.y + player.height < this.y ||
+          player.y > this.y + this.height
+        );
+      }
+
+      draw(ctx) {
+        if (!this.active) return;
+        ctx.save();
+        ctx.translate(this.x, this.y);
+        ctx.fillStyle = "#d9c2a3";
+        ctx.fillRect(0, 1, this.width - 5, 4);
+        ctx.fillStyle = "#f3f1ec";
+        if (this.velocityX > 0) {
+          ctx.beginPath();
+          ctx.moveTo(this.width, 3);
+          ctx.lineTo(this.width - 6, 0);
+          ctx.lineTo(this.width - 6, 6);
+        } else {
+          ctx.beginPath();
+          ctx.moveTo(0, 3);
+          ctx.lineTo(6, 0);
+          ctx.lineTo(6, 6);
+        }
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    // The player owns physics, collisions and sprite sheet animation state.
+    class Player {
+      constructor(x, y, tileMap, assets) {
+        this.x = x;
+        this.y = y;
+        this.width = 28;
+        this.height = 42;
+        this.velocityX = 0;
+        this.velocityY = 0;
+        this.acceleration = 1800;
+        this.maxSpeed = 220;
+        this.friction = 1800;
+        this.gravity = 1550;
+        this.jumpForce = 560;
+        this.coyoteTimeWindow = 0.1;
+        this.coyoteTimer = 0;
+        this.jumpCutVelocityFactor = 0.45;
+        this.onGround = false;
+        this.facing = 1;
+        this.tileMap = tileMap;
+        this.assets = assets;
+
+        this.sprite = this.assets.characters;
+        this.frameWidth = 24;
+        this.frameHeight = 24;
+        this.animations = {
+          idle: { col: 0, row: 0, totalFrames: 1, frameSpeed: 0.3 },
+          walk: { col: 1, row: 0, totalFrames: 2, frameSpeed: 0.12 },
+          jump: { col: 3, row: 0, totalFrames: 1, frameSpeed: 0.3 }
+        };
+        this.currentAnimation = "idle";
+        this.currentFrame = 0;
+        this.frameTimer = 0;
+        this.jumpQueued = false;
+      }
+
+      update(delta, keys) {
+        if (keys.left) {
+          this.velocityX -= this.acceleration * delta;
+          this.facing = -1;
+        }
+        if (keys.right) {
+          this.velocityX += this.acceleration * delta;
+          this.facing = 1;
+        }
+        if (!keys.left && !keys.right) {
+          if (this.velocityX > 0) {
+            this.velocityX = Math.max(0, this.velocityX - this.friction * delta);
+          } else if (this.velocityX < 0) {
+            this.velocityX = Math.min(0, this.velocityX + this.friction * delta);
+          }
+        }
+
+        this.velocityX = Math.max(-this.maxSpeed, Math.min(this.velocityX, this.maxSpeed));
+
+        if (keys.jump && !this.jumpQueued && (this.onGround || this.coyoteTimer > 0)) {
+          this.velocityY = -this.jumpForce;
+          this.onGround = false;
+          this.coyoteTimer = 0;
+          this.jumpQueued = true;
+        }
+        if (!keys.jump) {
+          if (this.jumpQueued && this.velocityY < 0) {
+            this.velocityY *= this.jumpCutVelocityFactor;
+          }
+          this.jumpQueued = false;
+        }
+
+        this.velocityY += this.gravity * delta;
+        this.moveHorizontal(delta);
+        this.moveVertical(delta);
+        this.updateAnimation(delta);
+      }
+
+      moveHorizontal(delta) {
+        this.x += this.velocityX * delta;
+        if (this.tileMap.rectCollides(this.x, this.y, this.width, this.height)) {
+          if (this.velocityX > 0) {
+            this.x = Math.floor((this.x + this.width) / this.tileMap.tileSize) * this.tileMap.tileSize - this.width - 0.01;
+          } else if (this.velocityX < 0) {
+            this.x = Math.floor(this.x / this.tileMap.tileSize + 1) * this.tileMap.tileSize;
+          }
+          this.velocityX = 0;
+        }
+      }
+
+      moveVertical(delta) {
+        this.y += this.velocityY * delta;
+        if (this.tileMap.rectCollides(this.x, this.y, this.width, this.height)) {
+          if (this.velocityY > 0) {
+            this.y = Math.floor((this.y + this.height) / this.tileMap.tileSize) * this.tileMap.tileSize - this.height - 0.01;
+            this.onGround = true;
+            this.coyoteTimer = this.coyoteTimeWindow;
+          } else if (this.velocityY < 0) {
+            this.y = Math.floor(this.y / this.tileMap.tileSize + 1) * this.tileMap.tileSize;
+            this.coyoteTimer = 0;
+          }
+          this.velocityY = 0;
+        } else {
+          if (this.onGround) {
+            this.coyoteTimer = this.coyoteTimeWindow;
+          } else if (this.coyoteTimer > 0) {
+            this.coyoteTimer = Math.max(0, this.coyoteTimer - delta);
+          }
+          this.onGround = false;
+        }
+      }
+
+      updateAnimation(delta) {
+        if (!this.onGround) {
+          this.currentAnimation = "jump";
+        } else if (Math.abs(this.velocityX) > 20) {
+          this.currentAnimation = "walk";
+        } else {
+          this.currentAnimation = "idle";
+        }
+
+        const animation = this.animations[this.currentAnimation];
+        this.frameTimer += delta;
+        if (this.frameTimer >= animation.frameSpeed) {
+          this.frameTimer = 0;
+          this.currentFrame = (this.currentFrame + 1) % animation.totalFrames;
+        }
+
+        if (this.currentAnimation === "jump") {
+          this.currentFrame = this.velocityY < 0 ? 0 : 1;
+        }
+      }
+
+      reset(x, y) {
+        this.x = x;
+        this.y = y;
+        this.velocityX = 0;
+        this.velocityY = 0;
+        this.onGround = false;
+        this.coyoteTimer = 0;
+        this.currentAnimation = "idle";
+        this.currentFrame = 0;
+        this.frameTimer = 0;
+        this.jumpQueued = false;
+      }
+
+      draw(ctx) {
+        const drawX = Math.round(this.x + this.width * 0.5);
+        const hasSprite = this.sprite && this.sprite._loaded;
+
+        if (!hasSprite) {
+          const drawY = Math.round(this.y + this.height - 48);
+          ctx.save();
+          ctx.translate(drawX, drawY);
+          ctx.scale(this.facing, 1);
+          ctx.fillStyle = "rgba(0, 0, 0, 0.16)";
+          ctx.fillRect(-9, 41, 18, 4);
+          ctx.fillStyle = "#f7d7b6";
+          ctx.fillRect(-5, 5, 10, 10);
+          ctx.fillStyle = "#273053";
+          ctx.fillRect(-7, 4, 14, 5);
+          ctx.fillStyle = "#f0ad4e";
+          ctx.fillRect(-6, 15, 12, 14);
+          ctx.fillStyle = "#f7d7b6";
+          ctx.fillRect(-9, 17, 3, 11);
+          ctx.fillRect(6, 17, 3, 11);
+          ctx.fillStyle = "#3c5aa6";
+          ctx.fillRect(-5, 29, 4, 11);
+          ctx.fillRect(1, 29, 4, 11);
+          ctx.fillStyle = "#1f2f59";
+          ctx.fillRect(-6, 39, 6, 3);
+          ctx.fillRect(0, 39, 6, 3);
+          ctx.restore();
+          return;
+        }
+
+        const animation = this.animations[this.currentAnimation];
+        const frame = animation.totalFrames > 1 ? this.currentFrame % animation.totalFrames : 0;
+        const frameX = (animation.col + frame) * 25;
+        const frameY = animation.row * 25;
+        const drawY = Math.round(this.y + this.height - this.frameHeight * (42 / 24));
+        ctx.save();
+        ctx.translate(drawX, drawY);
+        ctx.scale(this.facing, 1);
+        ctx.drawImage(
+          this.sprite,
+          frameX,
+          frameY,
+          24,
+          24,
+          -14,
+          0,
+          28,
+          42
+        );
+        ctx.restore();
+      }
+    }
+
+    const game = new Game(document.getElementById("game"));
+  </script>
+</body>
+</html>
